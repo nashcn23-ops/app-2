@@ -1,0 +1,65 @@
+# 1. create the file
+echo "flask requests gunicorn" > requirements.txt
+
+# 2. install from it
+pip install -r requirements.txt
+import requests, math
+from flask import Flask, request, render_template_string
+
+app = Flask(__name__)
+
+NYSE_TICKERS_URL = "https://financialmodelingprep.com/api/v3/stock-screener?marketCapMoreThan=0&exchange=NYSE&limit=10000&apikey=demo"
+
+# ---------- helpers ----------
+def load_nyse():
+    """Return list of dicts: {symbol, name, price, marketCap}"""
+    r = requests.get(NYSE_TICKERS_URL, timeout=30)
+    r.raise_for_status()
+    data = r.json()
+    # FMP returns marketCap in USD, price as last close
+    return [{**s, "price": float(s["price"]), "marketCap": float(s["marketCap"])}
+            for s in data if s["price"] and s["marketCap"]]
+
+NYSE_UNIVERSE = load_nyse()
+
+def distance(p1, m1, p2, m2):
+    """Euclidean distance in log-space so 10× difference weighs the same everywhere."""
+    return math.sqrt((math.log(p1/p2))**2 + (math.log(m1/m2))**2)
+
+def closest(price, mcap):
+    best, best_d = None, 1e99
+    for s in NYSE_UNIVERSE:
+        d = distance(price, mcap, s["price"], s["marketCap"])
+        if d < best_d:
+            best, best_d = s, d
+    return best, best_d
+
+# ---------- routes ----------
+TEMPLATE = """
+<!doctype html><title>NYSE closest match</title>
+<h2>Type any price &amp; market cap</h2>
+<form method=post>
+  Price ($): <input name=price type=number step=any required><br>
+  Market cap ($): <input name=mcap type=number step=any required><br>
+  <button>Find closest NYSE stock</button>
+</form>
+{% if match %}
+<hr>
+Closest match: <b>{{ match.symbol }} – {{ match.name }}</b><br>
+Price: ${{ "%.2f"|format(match.price) }} (you entered ${{ "%.2f"|format(price) }})<br>
+Market cap: ${{ "{:,.0f}"|format(match.marketCap) }} (you entered ${{ "{:,.0f}"|format(mcap) }})<br>
+Distance score: {{ "%.2f"|format(dist) }}
+{% endif %}
+"""
+
+@app.route("/", methods=["GET", "POST"])
+def home():
+    if request.method == "POST":
+        price = float(request.form["price"])
+        mcap  = float(request.form["mcap"])
+        match, dist = closest(price, mcap)
+        return render_template_string(TEMPLATE, match=match, price=price, mcap=mcap, dist=dist)
+    return render_template_string(TEMPLATE)
+
+if __name__ == "__main__":
+    app.run(debug=True)
